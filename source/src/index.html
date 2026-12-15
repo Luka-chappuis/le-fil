@@ -1177,6 +1177,27 @@ button { cursor: pointer; }
     ]);
   }
 
+  // ---------- Pannes : distinguer « pas d'internet » de « serveur arrêté ou qui redémarre » ----------
+  var SERVEUR_MUET = "Le serveur ne répond pas : il redémarre ou il est en pause. Réessaie dans 2 minutes. Si ça dure, relance-le sur supabase.com.";
+  function estPanne(e) {
+    if (!e) return false;
+    if (estCoupure(e) || e.message === "delai" || e.name === "AuthRetryableFetchError" || e.status >= 500) return true;
+    if (/^PGRST00/.test(e.code || "")) return true;                       // base pas encore prête
+    return !e.code && /<html|<!doctype|error code: 5\d\d/i.test(e.message || "");   // page d'erreur à la place des données
+  }
+  // Le site est hébergé ailleurs que le serveur : s'il répond, internet fonctionne
+  async function internetMarche() {
+    if (!navigator.onLine) return false;
+    try {
+      var r = await delai(fetch("./manifest.webmanifest?verif=" + Date.now(), { cache: "no-store" }), 5000);
+      return r.ok;
+    } catch (e) { return false; }
+  }
+  async function messageEchec(debut, e) {
+    if (!estPanne(e)) return debut + " Réessaie dans un instant.";
+    return debut + " " + ((await internetMarche()) ? SERVEUR_MUET : "Vérifie ta connexion internet et réessaie.");
+  }
+
   var minuterieAvis = null;
   function avis(texte) {
     var a = $("avis");
@@ -1199,10 +1220,12 @@ button { cursor: pointer; }
       afficherCloche();
       var r = await delai(sb.auth.getSession(), 12000);
       var session = r.data && r.data.session;
+      // Serveur injoignable : la session est toujours sur l'appareil, inutile de redemander le mot de passe
+      if (!session && estPanne(r.error)) throw r.error;
       if (session) await entrer(session.user);
       else await ouvrirAccueil();
     } catch (e) {
-      $("chargement-texte").textContent = "Connexion au fil impossible. Vérifie ta connexion internet.";
+      $("chargement-texte").textContent = await messageEchec("Connexion au fil impossible.", e);
       $("chargement-reessayer").hidden = false;
     }
   }
@@ -1295,13 +1318,13 @@ button { cursor: pointer; }
         var code = r.error.code || "";
         if (code === "invalid_credentials" || r.error.status === 400) return erreurAccueil("E-mail ou mot de passe incorrect.");
         if (code === "email_not_confirmed") return erreurAccueil("Ce compte n'est pas encore confirmé.");
-        return erreurAccueil("Connexion impossible. Vérifie ta connexion internet et réessaie.");
+        return erreurAccueil(await messageEchec("Connexion impossible.", r.error));
       }
       $("motdepasse").value = "";
       memoire.setItem("fil-email", email);
       await entrer(r.data.user);
     } catch (e) {
-      erreurAccueil("Connexion impossible. Vérifie ta connexion internet et réessaie.");
+      erreurAccueil(await messageEchec("Connexion impossible.", e));
     } finally {
       bouton.disabled = false;
       bouton.textContent = etat.mode === "creation" ? "Créer mon compte" : "Se connecter";
@@ -2557,7 +2580,7 @@ button { cursor: pointer; }
       if (texte && !legende && !champ.value) fermerBandeau();
       avis(e && e.message === "trop gros" ? "Ce fichier dépasse la limite de 20 Mo."
         : etat.enAttente.length ? "Les fichiers ne sont pas partis : ils restent prêts, réessaie quand la connexion revient."
-        : "L'envoi a échoué. Vérifie ta connexion internet et réessaie.");
+        : await messageEchec("L'envoi a échoué.", e));
     } finally {
       etat.envoiEnCours = false;
       bouton.disabled = false;
@@ -3237,7 +3260,7 @@ button { cursor: pointer; }
   }
   async function envoyerImage(nom) {
     try { await insererMessage({ body: "[[image:" + nom + "]]" }); }
-    catch (e) { avis("L'envoi a échoué. Vérifie ta connexion internet et réessaie."); }
+    catch (e) { avis(await messageEchec("L'envoi a échoué.", e)); }
   }
 
   var EMOJIS = [

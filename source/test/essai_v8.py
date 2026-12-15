@@ -45,6 +45,7 @@ class Serveur:
         self.reactions, self.lectures, self.taches, self.appels_assistant, self.abonnements = [], [], [], [], []
         self.refus_jeton = 0
         self.diffusions, self.modifs, self.coupure = [], [], False
+        self.panne, self.mauvais_mdp = None, False
         self.deconnexions = []
         self.mots, self.reglages, self.fichiers_retires = [], [], []
 
@@ -76,6 +77,14 @@ class Serveur:
         url, methode = req.url, req.method
         if self.coupure:
             return route.abort("internetdisconnected")
+        if self.panne:   # serveur arrêté ou qui redémarre : erreur 526, avec ou sans les en-têtes CORS
+            if methode == "OPTIONS":
+                return route.fulfill(status=204, headers={"access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*"})
+            return route.fulfill(status=526, content_type="text/plain", body="<!DOCTYPE html><html>Invalid SSL certificate</html>",
+                                 headers={"access-control-allow-origin": "*"} if self.panne == "cors" else {})
+        if self.mauvais_mdp and "/auth/v1/token" in url and methode == "POST":
+            return route.fulfill(status=400, headers={"access-control-allow-origin": "*"}, content_type="application/json",
+                                 body=json.dumps({"code": 400, "error_code": "invalid_credentials", "msg": "Invalid login credentials"}))
         self.requetes.append(methode + " " + url.replace(HOTE, ""))
         entetes = {"access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*"}
         def js(corps, statut=200):
@@ -447,7 +456,53 @@ with sync_playwright() as p:
     page.evaluate("document.documentElement.dataset.theme = 'sombre'"); page.wait_for_timeout(200)
     page.screenshot(path=str(SORTIE / "v8-9-mobile-sombre.png"))
     verifier("mobile : aucune erreur de script", not [e for e in s.erreurs if "pageerror" in e], s.erreurs)
-    ctx.close(); nav.close()
+    ctx.close()
+
+    # v12 : message d'erreur quand le serveur est arrêté ou redémarre
+    def connexion(page):
+        page.fill("#email", "luka@example.test"); page.fill("#motdepasse", "motdepasse1"); page.click("#accueil-valider")
+        page.wait_for_selector("#accueil-erreur:not([hidden])", timeout=25000)
+        return page.inner_text("#accueil-erreur")
+    for panne in ("cors", "sans-cors"):
+        ctx = nav.new_context(viewport={"width": 390, "height": 844}, locale="fr-FR")
+        page = ctx.new_page(); s = Serveur(MEMBRES, demo_v8()); s.panne = panne; s.brancher(page)
+        page.goto(PAGE); page.wait_for_selector("#vue-accueil:not([hidden])")
+        t = connexion(page)
+        verifier("panne (%s) : la connexion parle du serveur, pas d'internet" % panne, "serveur" in t and "2 minutes" in t and "internet" not in t, t)
+        page.screenshot(path=str(SORTIE / ("v12-connexion-%s.png" % panne)))
+        s.panne = None; page.click("#accueil-valider"); page.wait_for_selector("#vue-fil:not([hidden])", timeout=15000)
+        verifier("panne (%s) : connexion possible dès que le serveur répond" % panne, True)
+        ctx.close()
+
+    ctx = nav.new_context(locale="fr-FR"); page = ctx.new_page(); s = Serveur(MEMBRES, demo_v8()); s.brancher(page)
+    page.goto(PAGE); page.wait_for_selector("#vue-accueil:not([hidden])")
+    s.mauvais_mdp = True; t = connexion(page)
+    verifier("mauvais mot de passe : message inchangé", t == "E-mail ou mot de passe incorrect.", t)
+    s.mauvais_mdp = False; s.coupure = True; ctx.set_offline(True); page.click("#accueil-valider")
+    page.wait_for_function("document.querySelector('#accueil-erreur').textContent.includes('impossible')", timeout=25000)
+    t = page.inner_text("#accueil-erreur")
+    verifier("sans internet : la connexion parle d'internet", "connexion internet" in t and "serveur" not in t, t)
+    ctx.close()
+
+    VIEILLE = dict(SESSION, expires_at=int(time.time()) - 600)
+    for nom, session in (("session valide", SESSION), ("session expirée", VIEILLE)):
+        ctx = nav.new_context(viewport={"width": 390, "height": 844}, locale="fr-FR")
+        ctx.add_init_script("if (!localStorage.getItem('seme')) { localStorage.setItem('seme', '1'); localStorage.setItem('sb-eonjswzamgpzszaidfxu-auth-token', %s); }" % json.dumps(json.dumps(session)))
+        page = ctx.new_page(); s = Serveur(MEMBRES, demo_v8()); s.panne = "cors"; s.brancher(page)
+        page.goto(PAGE); page.wait_for_selector("#chargement-reessayer:not([hidden])", timeout=45000)
+        t = page.inner_text("#chargement-texte")
+        verifier("ouverture en panne, %s : message du serveur, sans redemander le mot de passe" % nom, "serveur" in t and "internet" not in t and page.is_hidden("#vue-accueil"), t)
+        page.screenshot(path=str(SORTIE / ("v12-ouverture-%s.png" % ("valide" if session is SESSION else "expiree"))))
+        page.wait_for_timeout(25000 if session is VIEILLE else 0)
+        page.click("#chargement-reessayer"); page.wait_for_selector("#chargement-reessayer:not([hidden])", timeout=45000)
+        verifier("deuxième essai en panne, %s : toujours pas de mot de passe demandé" % nom, page.is_hidden("#vue-accueil") and "serveur" in page.inner_text("#chargement-texte"))
+        s.panne = None
+        if session is VIEILLE: page.wait_for_timeout(61000)   # la bibliothèque espace ses essais après un échec
+        page.click("#chargement-reessayer"); page.wait_for_selector("#vue-fil:not([hidden])", timeout=45000)
+        verifier("serveur revenu, %s : « Réessayer » rouvre le fil" % nom, True)
+        verifier("panne à l'ouverture, %s : aucune erreur de script" % nom, not [e for e in s.erreurs if "pageerror" in e], s.erreurs)
+        ctx.close()
+    nav.close()
 
 echecs = [r for r in resultats if not r[1]]
 print("\n%d essais, %d échec(s)" % (len(resultats), len(echecs)))

@@ -44,3 +44,11 @@ Ajouts v8 : photos affichées dans le fil (agrandies au clic, réduites à 2560 
 modification de ses messages, et sur une photo ou un fichier : « Modifier » propose le texte ou l'image / le fichier (remplacement) (un texte envoyé avec un seul fichier devient sa légende), « Jules écrit… » (diffusion temps réel, rien n'est enregistré), recherche (loupe),
 messages vocaux (micro), mode sombre en option (Réglages, clair par défaut, choix gardé par appareil), pastille de non-lus sur l'icône, messages écrits hors connexion
 gardés sur l'appareil et envoyés au retour du réseau.
+
+Ajout v12 : en cas d'échec, l'appli distingue « pas d'internet » de « serveur arrêté ou qui redémarre » (`messageEchec` : elle teste le site GitHub Pages, hébergé à part du serveur).
+Si le serveur ne répond pas à l'ouverture, elle propose « Réessayer » et garde la session, sans redemander le mot de passe.
+
+## Panne connue : serveur en pause
+
+L'offre gratuite de Supabase met le projet en pause après environ une semaine de faible activité (arrivé mi-décembre 2026). Les données sont conservées.
+Pour relancer : tableau de bord Supabase, projet « Fil Luka-Jules », reprendre le projet. Les erreurs 526 durent quelques minutes pendant le redémarrage.
